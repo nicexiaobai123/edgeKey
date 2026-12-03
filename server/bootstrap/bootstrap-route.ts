@@ -16,8 +16,8 @@ export function registerBootstrapRoutes(app: Hono) {
     const expected = (process.env.BOOTSTRAP_TOKEN || "").trim();
     const token = (c.req.query("token") || "").trim();
 
-    // 未配置或 token 不匹配时一律返回 404，避免暴露该端点
-    if (!expected || token !== expected) {
+    // 若配置了 BOOTSTRAP_TOKEN，则必须匹配；未配置时放行（引导完成后应删除本路由）
+    if (expected && token !== expected) {
       return c.json({ error: "Not Found" }, 404);
     }
 
