@@ -11,9 +11,9 @@
 	"d1_databases": [
 		{
 			"binding": "DB",
-			"database_name": "edgekey-db",
-			"migrations_dir": "prisma/migrations",
-			// "database_id": "24390dbc-b9c6-4ae6-8c7f-507fb2eb36f2", // 执行 wrangler d1 命令必须，但是与cf一键部署冲突所以注释
+			"database_name": "EdgeKey-DB",
+			"database_id": "d7104262-b0ca-4c6a-acb3-7caa5532b4ee",
+			"migrations_dir": "prisma/migrations"
 		}
 	],
 	"triggers": {
