@@ -11,8 +11,6 @@ import { registerSitemapRoutes } from "./sitemap";
 import { registerMediaRoutes } from "./media";
 import { registerAuthConfigRoutes } from "./auth-config";
 import { registerTurnstileRoutes } from "./turnstile";
-import { registerDebugDbRoutes } from "./debug-db";
-import { registerBootstrapRoutes } from "../bootstrap/bootstrap-route";
 
 // 集中注册所有 `/api/*` 路由，避免入口文件散落多个 register 调用。
 export function registerApiRoutes(app: Hono) {
@@ -28,7 +26,4 @@ export function registerApiRoutes(app: Hono) {
   registerMediaRoutes(app);
   registerAuthConfigRoutes(app);
   registerTurnstileRoutes(app);
-  registerDebugDbRoutes(app);
-  registerBootstrapRoutes(app);
 }
-
