@@ -10,6 +10,7 @@ import { registerRobotsRoutes } from "./robots";
 import { registerSitemapRoutes } from "./sitemap";
 import { registerMediaRoutes } from "./media";
 import { registerAuthConfigRoutes } from "./auth-config";
+import { registerAuthStatusRoutes } from "./auth-status";
 import { registerTurnstileRoutes } from "./turnstile";
 
 // 集中注册所有 `/api/*` 路由，避免入口文件散落多个 register 调用。
@@ -25,5 +26,6 @@ export function registerApiRoutes(app: Hono) {
   registerSitemapRoutes(app);
   registerMediaRoutes(app);
   registerAuthConfigRoutes(app);
+  registerAuthStatusRoutes(app);
   registerTurnstileRoutes(app);
 }

@@ -199,6 +199,26 @@ sed -i 's/"database_name": "edgekey-db"/"database_name": "edgekey-db", "database
 - 生产环境配置AUTH_SECRET命令 `wrangler secret put AUTH_SECRET`
 - 默认管理员账号为 `admin / admin123456`，首次登录后请立即修改密码
 
+### 登录页提示“登录页初始化失败”？
+
+登录页初始化依赖 `/api/auth/csrf`，该接口在服务端前置条件缺失时会失败。可以直接访问
+`/api/auth/status` 获取具体原因（不会泄露任何密钥内容）：
+
+```json
+{ "ready": false, "checks": [{ "code": "AUTH_SECRET_MISSING", "message": "服务端未配置 AUTH_SECRET……" }] }
+```
+
+常见原因与处理方式：
+
+| `code` | 含义 | 处理方式 |
+| --- | --- | --- |
+| `AUTH_SECRET_MISSING` | 未配置会话密钥 | `wrangler secret put AUTH_SECRET` 后重新部署 |
+| `D1_BINDING_MISSING` | 未绑定 D1 数据库 | 检查 `wrangler.jsonc` 的 `d1_databases` binding 是否为 `DB` |
+| `DATABASE_NOT_INITIALIZED` | 数据库未执行迁移 | `bun run db:migrations:remote` |
+| `DATABASE_UNREACHABLE` | 无法读取数据库 | 检查 D1 绑定与数据库状态 |
+
+登录页也会直接显示对应提示并提供“重试”按钮，无需手动刷新页面。
+
 ### 忘记密码？
 
 在 Cloudflare Dashboard 中通过 D1 Console 将密码重置为 `admin123456`：

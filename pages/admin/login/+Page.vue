@@ -10,7 +10,10 @@
           使用管理员账号登录后台，进行商品、库存、订单和支付配置管理。
         </p>
         <div v-if="errorMsg" class="alert alert-error text-sm">{{ errorMsg }}</div>
-        <div v-else-if="turnstileConfigError" class="alert alert-warning text-sm">{{ turnstileConfigError }}</div>
+        <div v-if="initNotice" class="alert alert-warning text-sm">
+          <span class="flex-1">{{ initNotice }}</span>
+          <AppButton v-if="!csrfToken" size="xs" variant="outline" :loading="retrying" @click="retryInit">重试</AppButton>
+        </div>
         <form class="space-y-4" method="post" :action="formAction">
           <input type="hidden" name="csrfToken" :value="csrfToken" />
           <label class="flex flex-col gap-1.5">
@@ -80,10 +83,16 @@ type TwoFactorConfigResponse = {
   enabled?: boolean;
 };
 
+type AuthStatusResponse = {
+  ready?: boolean;
+  checks?: Array<{ code?: string; message?: string }>;
+};
+
 const csrfToken = ref("");
 const loading = ref(true);
 const errorMsg = ref("");
-const turnstileConfigError = ref("");
+const initNotice = ref("");
+const retrying = ref(false);
 const turnstileEnabled = ref(false);
 const turnstileSiteKey = ref("");
 const turnstileAction = ref("admin_login");
@@ -154,11 +163,30 @@ function renderTurnstileWidget() {
     },
     "error-callback"() {
       turnstileToken.value = "";
-      turnstileConfigError.value = "人机验证加载失败，请刷新页面后重试";
+      initNotice.value = "人机验证加载失败，请刷新页面后重试";
     },
   });
 }
 
+async function fetchJson<T>(input: string): Promise<{ data: T | null; failure?: string }> {
+  try {
+    const response = await fetch(input, { credentials: "same-origin" });
+    if (!response.ok) {
+      // 服务端在配置异常时会返回 JSON，据此可以给出准确的修复建议。
+      const payload = (await response.json().catch(() => null)) as { message?: string } | null;
+      return { data: null, failure: payload?.message };
+    }
+    return { data: (await response.json()) as T };
+  } catch {
+    return { data: null };
+  }
+}
+
+/**
+ * 三个接口互不依赖，因此分别降级：
+ * - `/api/auth/csrf` 是登录的硬性前置条件，失败即无法登录，需要展示具体原因；
+ * - 人机验证与双重认证只是可选增强，失败不应阻断登录表单。
+ */
 async function loadPageData() {
   const params = new URLSearchParams(window.location.search);
   redirectPath.value = params.get("redirect") || "/admin";
@@ -168,26 +196,50 @@ async function loadPageData() {
     showTwoFactorCode.value = code === "two_factor_required" || code === "two_factor_invalid";
   }
 
-  const [csrfResponse, turnstileResponse, twoFactorResponse] = await Promise.all([
-    fetch("/api/auth/csrf", { credentials: "same-origin" }),
-    fetch("/api/turnstile/config", { credentials: "same-origin" }),
-    fetch("/api/auth/two-factor-config", { credentials: "same-origin" }),
+  const [csrfResult, turnstileResult, twoFactorResult, authStatusResult] = await Promise.all([
+    fetchJson<{ csrfToken?: string }>("/api/auth/csrf"),
+    fetchJson<TurnstileConfigResponse>("/api/turnstile/config"),
+    fetchJson<TwoFactorConfigResponse>("/api/auth/two-factor-config"),
+    fetchJson<AuthStatusResponse>("/api/auth/status"),
   ]);
 
-  const csrfData = (await csrfResponse.json()) as { csrfToken?: string };
-  csrfToken.value = csrfData.csrfToken ?? "";
+  csrfToken.value = csrfResult.data?.csrfToken ?? "";
+  if (!csrfToken.value) {
+    // csrfToken 为空时提交按钮会一直禁用，必须给出可执行的提示而不是静默失败。
+    initNotice.value = describeInitFailure(authStatusResult.data, csrfResult.failure);
+  }
 
-  const turnstileData = (await turnstileResponse.json()) as TurnstileConfigResponse;
-  turnstileEnabled.value = Boolean(turnstileData.enabled && turnstileData.siteKey);
-  turnstileSiteKey.value = turnstileData.siteKey ?? "";
-  turnstileAction.value = turnstileData.action || "admin_login";
-
-  const twoFactorData = (await twoFactorResponse.json()) as TwoFactorConfigResponse;
-  showTwoFactorCode.value = showTwoFactorCode.value || Boolean(twoFactorData.enabled);
+  const turnstileData = turnstileResult.data;
+  turnstileEnabled.value = Boolean(turnstileData?.enabled && turnstileData?.siteKey);
+  turnstileSiteKey.value = turnstileData?.siteKey ?? "";
+  turnstileAction.value = turnstileData?.action || "admin_login";
+  showTwoFactorCode.value = showTwoFactorCode.value || Boolean(twoFactorResult.data?.enabled);
 
   if (turnstileEnabled.value) {
-    await ensureTurnstileScript();
-    renderTurnstileWidget();
+    try {
+      await ensureTurnstileScript();
+      renderTurnstileWidget();
+    } catch {
+      // 人机验证脚本被拦截时不阻断登录，交给服务端校验给出最终结论。
+      turnstileEnabled.value = false;
+    }
+  }
+}
+
+function describeInitFailure(authStatus: AuthStatusResponse | null | undefined, serverMessage?: string) {
+  const reason = authStatus?.checks?.find((check) => check?.message)?.message || serverMessage;
+  return reason ?? "登录页初始化失败，请刷新页面后重试；若持续失败请检查服务端 AUTH_SECRET 配置。";
+}
+
+async function retryInit() {
+  retrying.value = true;
+  initNotice.value = "";
+  try {
+    await loadPageData();
+  } catch {
+    initNotice.value = "登录页初始化失败，请刷新页面后重试";
+  } finally {
+    retrying.value = false;
   }
 }
 
@@ -195,7 +247,7 @@ onMounted(async () => {
   try {
     await loadPageData();
   } catch {
-    turnstileConfigError.value = "登录页初始化失败，请刷新页面后重试";
+    initNotice.value = "登录页初始化失败，请刷新页面后重试";
   } finally {
     loading.value = false;
   }

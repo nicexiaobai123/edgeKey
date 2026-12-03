@@ -4,7 +4,7 @@ import CredentialsProvider from "@auth/core/providers/credentials";
 import type { Session } from "@auth/core/types";
 import { enhance, type UniversalHandler, type UniversalMiddleware } from "@universal-middleware/core";
 import { PrismaClient } from "../generated/prisma/client";
-import { badRequestError, internalServerError, rateLimitError } from "../lib/app-error";
+import { AppError, badRequestError, internalServerError, rateLimitError } from "../lib/app-error";
 import { logger } from "../lib/logger";
 import { verifyAdminPassword, hashAdminPassword } from "../modules/auth/crypto";
 import { verifyTotpCode } from "../modules/auth/totp";
@@ -338,7 +338,30 @@ export const authjsHandler = enhance(
       }
     }
 
-    return Auth(req, createAuthjsConfig(authContext.prisma));
+    let config: ReturnType<typeof createAuthjsConfig>;
+    try {
+      config = createAuthjsConfig(authContext.prisma);
+    } catch (error) {
+      // 配置缺失时 Auth.js 尚未介入，若不显式处理只会返回空的 500，
+      // 登录页无法告知管理员该修哪里。
+      logger.error(error instanceof Error ? error : new Error(String(error)), {
+        event: "auth.config.invalid",
+      });
+
+      const appError = error instanceof AppError ? error : null;
+      return new Response(
+        JSON.stringify({
+          message: appError?.expose ? appError.message : "认证服务配置异常",
+          code: appError?.code ?? "AUTH_CONFIG_INVALID",
+        }),
+        {
+          status: appError?.statusCode ?? 500,
+          headers: { "content-type": "application/json; charset=utf-8" },
+        },
+      );
+    }
+
+    return Auth(req, config);
   },
   {
     name: "my-app:authjs-handler",
