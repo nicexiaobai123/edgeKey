@@ -4,12 +4,105 @@ import { MIGRATIONS, SEED_SQL } from "./sql-data";
 /**
  * 一次性数据库引导接口。
  *
- * 背景：Cloudflare 的自动部署只执行 `wrangler deploy`，不会执行
+ * 背景：Cloudflare 自动部署只执行 `wrangler deploy`，不会执行
  * package.json 里 `deploy` 脚本的迁移步骤，导致线上 D1 是空库。
  * 本接口让 Worker 自己把 prisma/migrations 与 scripts/seed.sql 应用到当前 D1。
  *
+ * 注意：不能用 database.exec()，D1 的 exec 会按换行切分语句，
+ * 多行 CREATE TABLE 会被拆断。因此这里自行按分号切分，再逐条 prepare().run()，
+ * 这样字符串字面量内部的换行也能原样保留（邮件模板依赖换行）。
+ *
  * 引导完成后请删除本文件、sql-data.ts 以及 index.ts 中的注册行。
  */
+
+/**
+ * 按分号切分 SQL，正确跳过单引号字符串、双引号标识符、行注释与块注释。
+ */
+export function splitSqlStatements(input: string): string[] {
+  const statements: string[] = [];
+  let current = "";
+  let inSingle = false;
+  let inDouble = false;
+  let inLineComment = false;
+  let inBlockComment = false;
+
+  for (let i = 0; i < input.length; i += 1) {
+    const char = input[i];
+    const next = input[i + 1];
+
+    if (inLineComment) {
+      if (char === "\n") {
+        inLineComment = false;
+        current += char;
+      }
+      continue;
+    }
+
+    if (inBlockComment) {
+      if (char === "*" && next === "/") {
+        inBlockComment = false;
+        i += 1;
+      }
+      continue;
+    }
+
+    if (!inSingle && !inDouble) {
+      if (char === "-" && next === "-") {
+        inLineComment = true;
+        i += 1;
+        continue;
+      }
+      if (char === "/" && next === "*") {
+        inBlockComment = true;
+        i += 1;
+        continue;
+      }
+    }
+
+    if (char === "'" && !inDouble) {
+      // '' 是转义的单引号
+      if (inSingle && next === "'") {
+        current += "''";
+        i += 1;
+        continue;
+      }
+      inSingle = !inSingle;
+      current += char;
+      continue;
+    }
+
+    if (char === '"' && !inSingle) {
+      inDouble = !inDouble;
+      current += char;
+      continue;
+    }
+
+    if (char === ";" && !inSingle && !inDouble) {
+      const trimmed = current.trim();
+      if (trimmed) statements.push(trimmed);
+      current = "";
+      continue;
+    }
+
+    current += char;
+  }
+
+  const tail = current.trim();
+  if (tail) statements.push(tail);
+
+  return statements;
+}
+
+async function runSql(database: D1Database, sql: string) {
+  const statements = splitSqlStatements(sql);
+  let executed = 0;
+  for (const statement of statements) {
+    await database.prepare(statement).run();
+    executed += 1;
+  }
+  return executed;
+}
+
 async function handleBootstrap(c: any) {
   const expected = (process.env.BOOTSTRAP_TOKEN || "").trim();
   const token = (c.req.query("token") || "").trim();
@@ -23,7 +116,7 @@ async function handleBootstrap(c: any) {
     return c.json({ ok: false, error: "DB binding missing" }, 500);
   }
 
-  const results: Array<{ step: string; ok: boolean; error?: string }> = [];
+  const results: Array<{ step: string; ok: boolean; statements?: number; error?: string }> = [];
 
   const fail = (step: string, error: unknown) => {
     results.push({
@@ -36,7 +129,8 @@ async function handleBootstrap(c: any) {
 
   // 1. 迁移记录表
   try {
-    await database.exec(
+    await runSql(
+      database,
       `CREATE TABLE IF NOT EXISTS d1_migrations(
          id INTEGER PRIMARY KEY AUTOINCREMENT,
          name TEXT UNIQUE,
@@ -64,12 +158,12 @@ async function handleBootstrap(c: any) {
       continue;
     }
     try {
-      await database.exec(migration.sql);
+      const count = await runSql(database, migration.sql);
       await database
         .prepare("INSERT OR IGNORE INTO d1_migrations (name) VALUES (?)")
         .bind(migration.name)
         .run();
-      results.push({ step: `apply ${migration.name}`, ok: true });
+      results.push({ step: `apply ${migration.name}`, ok: true, statements: count });
     } catch (error) {
       return fail(`apply ${migration.name}`, error);
     }
@@ -77,8 +171,8 @@ async function handleBootstrap(c: any) {
 
   // 4. 种子数据
   try {
-    await database.exec(SEED_SQL);
-    results.push({ step: "seed", ok: true });
+    const count = await runSql(database, SEED_SQL);
+    results.push({ step: "seed", ok: true, statements: count });
   } catch (error) {
     results.push({
       step: "seed",
